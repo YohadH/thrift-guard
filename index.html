@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Thrift Guard — self-hosted secret governance for agent fleets</title>
+<meta name="description" content="Keep each client's API keys walled off from every other client's AI agents. Self-hosted — we never see your keys. Your agents never see the raw credentials — and you can prove it.">
+<style>
+  :root{
+    --ink:#e8eef2;
+    --ink-dim:#9aa9b4;
+    --ink-faint:#5f7080;
+    --bg:#0a0f14;
+    --bg-2:#0e161e;
+    --panel:#111c26;
+    --panel-2:#0c141b;
+    --line:#1e2d3a;
+    --line-bright:#2c4152;
+    --acid:#4be3a4;      /* the "injected / verified" green */
+    --acid-dim:#2f8f68;
+    --amber:#f0b429;     /* warning / honesty */
+    --danger:#ff6b5e;    /* the leak red */
+    --violet:#8b9dff;
+    --mono:"SFMono-Regular",ui-monospace,"Cascadia Mono","JetBrains Mono","Consolas","Liberation Mono",monospace;
+    --disp:"Georgia","Times New Yorker",serif;
+    --grot:"Helvetica Neue","Segoe UI","Arial",sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;background:var(--bg);color:var(--ink);
+    font-family:var(--grot);line-height:1.55;
+    -webkit-font-smoothing:antialiased;
+    overflow-x:hidden;
+  }
+  body::before{
+    content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
+    background:
+      radial-gradient(1100px 640px at 78% -8%, rgba(75,227,164,.10), transparent 60%),
+      radial-gradient(900px 560px at 8% 8%, rgba(139,157,255,.08), transparent 55%),
+      repeating-linear-gradient(0deg, rgba(255,255,255,.014) 0 1px, transparent 1px 3px);
+  }
+  .wrap{position:relative;z-index:1;max-width:1080px;margin:0 auto;padding:0 24px}
+  a{color:var(--acid);text-decoration:none}
+
+  /* ---- top bar ---- */
+  .bar{
+    display:flex;align-items:center;justify-content:space-between;
+    padding:20px 0;border-bottom:1px solid var(--line);
+  }
+  .brand{display:flex;align-items:center;gap:11px;font-weight:700;letter-spacing:.02em}
+  .glyph{
+    width:30px;height:30px;border:1.5px solid var(--acid);border-radius:7px;position:relative;flex:0 0 auto;
+    box-shadow:0 0 22px rgba(75,227,164,.28), inset 0 0 12px rgba(75,227,164,.10);
+  }
+  .glyph::before{content:"";position:absolute;inset:6px 6px 12px 6px;border:1.5px solid var(--acid);border-bottom:none;border-radius:6px 6px 0 0}
+  .glyph::after{content:"";position:absolute;left:12px;bottom:6px;width:4px;height:6px;background:var(--acid);border-radius:0 0 2px 2px;box-shadow:0 0 8px var(--acid)}
+  .bar .tag{font-family:var(--mono);font-size:11px;color:var(--ink-faint);letter-spacing:.14em;text-transform:uppercase}
+
+  /* ---- honesty ribbon ---- */
+  .ribbon{
+    margin-top:18px;display:flex;gap:12px;align-items:flex-start;
+    font-family:var(--mono);font-size:12.5px;color:var(--amber);
+    background:linear-gradient(180deg, rgba(240,180,41,.09), rgba(240,180,41,.03));
+    border:1px solid rgba(240,180,41,.34);border-radius:10px;padding:11px 15px;line-height:1.5;
+  }
+  .ribbon b{color:#ffd873}
+  .ribbon .dot{flex:0 0 auto;width:8px;height:8px;border-radius:50%;background:var(--amber);margin-top:5px;box-shadow:0 0 10px var(--amber);animation:pulse 2.4s ease-in-out infinite}
+  @keyframes pulse{0%,100%{opacity:.5}50%{opacity:1}}
+
+  /* ---- hero ---- */
+  .hero{padding:64px 0 22px}
+  .kicker{font-family:var(--mono);font-size:12.5px;letter-spacing:.16em;text-transform:uppercase;color:var(--acid);margin-bottom:20px}
+  h1{
+    font-family:var(--disp);font-weight:400;
+    font-size:clamp(2.15rem,5.4vw,4rem);line-height:1.05;letter-spacing:-.015em;
+    margin:0 0 22px;color:#fff;max-width:16ch;
+  }
+  h1 .em{font-style:italic;color:var(--acid)}
+  .sub{font-size:clamp(1.02rem,1.8vw,1.24rem);color:var(--ink-dim);max-width:60ch;margin:0 0 30px}
+  .sub b{color:var(--ink)}
+  .hero-cta{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+  .btn{
+    font-family:var(--grot);font-weight:700;font-size:15px;letter-spacing:.01em;
+    padding:14px 26px;border-radius:10px;border:1px solid transparent;cursor:pointer;transition:transform .12s ease, box-shadow .2s ease}
+  .btn-primary{background:var(--acid);color:#04140d;box-shadow:0 0 0 1px rgba(75,227,164,.4),0 14px 40px -12px rgba(75,227,164,.6)}
+  .btn-primary:hover{transform:translateY(-2px);box-shadow:0 0 0 1px rgba(75,227,164,.6),0 18px 48px -12px rgba(75,227,164,.75)}
+  .btn-ghost{background:transparent;color:var(--ink);border:1px solid var(--line-bright)}
+  .btn-ghost:hover{border-color:var(--acid);color:var(--acid)}
+  .micro{font-family:var(--mono);font-size:12px;color:var(--ink-faint)}
+
+  /* ---- receipt / proof panel ---- */
+  .proof{
+    margin:52px 0 8px;background:var(--panel);border:1px solid var(--line);border-radius:14px;
+    box-shadow:0 40px 90px -50px rgba(0,0,0,.9);overflow:hidden;
+  }
+  .proof-head{display:flex;align-items:center;gap:10px;padding:13px 18px;border-bottom:1px solid var(--line);background:var(--panel-2)}
+  .proof-head .lamp{width:10px;height:10px;border-radius:50%}
+  .l-r{background:#ff5f57}.l-y{background:#febc2e}.l-g{background:#28c840}
+  .proof-head .title{margin-left:8px;font-family:var(--mono);font-size:12px;color:var(--ink-faint);letter-spacing:.05em}
+  .ledger{font-family:var(--mono);font-size:13px;padding:6px 0}
+  .row{display:grid;grid-template-columns:132px 1fr auto;gap:14px;padding:9px 18px;border-bottom:1px dashed rgba(255,255,255,.04);align-items:center}
+  .row:last-child{border-bottom:none}
+  .row .t{color:var(--ink-faint)}
+  .row .a{color:var(--ink)}
+  .row .a .who{color:var(--violet)}
+  .row .a .key{color:var(--ink-dim)}
+  .verdict{font-size:11px;font-weight:700;padding:3px 9px;border-radius:20px;letter-spacing:.04em;white-space:nowrap}
+  .v-ok{color:var(--acid);background:rgba(75,227,164,.12);border:1px solid rgba(75,227,164,.3)}
+  .v-block{color:var(--danger);background:rgba(255,107,94,.1);border:1px solid rgba(255,107,94,.32)}
+  .proof-foot{padding:12px 18px;font-family:var(--mono);font-size:11.5px;color:var(--ink-faint);border-top:1px solid var(--line);background:var(--panel-2)}
+  .proof-foot .k{color:var(--acid)}
+
+  /* ---- the real audit stat ---- */
+  .real{margin:70px 0;display:grid;grid-template-columns:1fr 1fr;gap:22px}
+  .real-card{background:linear-gradient(180deg,var(--bg-2),var(--panel-2));border:1px solid var(--line);border-radius:14px;padding:26px}
+  .real-card.flag{border-color:rgba(255,107,94,.35)}
+  .real-card .n{font-family:var(--mono);font-size:clamp(2.3rem,6vw,3.4rem);font-weight:700;line-height:1;letter-spacing:-.02em}
+  .real-card.flag .n{color:var(--danger)}
+  .real-card.good .n{color:var(--acid)}
+  .real-card .lab{margin-top:10px;color:var(--ink-dim);font-size:14.5px;line-height:1.5}
+  .real-card .lab b{color:var(--ink)}
+  .real-lead{grid-column:1/-1;font-family:var(--mono);font-size:12.5px;letter-spacing:.14em;text-transform:uppercase;color:var(--ink-faint)}
+
+  h2{font-family:var(--disp);font-weight:400;font-size:clamp(1.6rem,3.4vw,2.3rem);color:#fff;letter-spacing:-.01em;margin:0 0 8px}
+  .lead{color:var(--ink-dim);max-width:62ch;margin:0 0 34px;font-size:16px}
+
+  /* ---- how it works ---- */
+  .steps{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin:0 0 20px}
+  .step{background:var(--panel-2);border:1px solid var(--line);border-radius:12px;padding:22px}
+  .step .num{font-family:var(--mono);font-size:12px;color:var(--acid);letter-spacing:.1em}
+  .step h3{font-family:var(--grot);font-size:16.5px;margin:12px 0 8px;color:#fff}
+  .step p{margin:0;color:var(--ink-dim);font-size:14px}
+
+  /* ---- pricing ---- */
+  section{padding:64px 0}
+  .prices{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;margin-top:34px;align-items:stretch;max-width:780px;margin-left:auto;margin-right:auto}
+  .price{position:relative;display:flex;flex-direction:column;background:var(--panel-2);border:1px solid var(--line);border-radius:16px;padding:28px 24px}
+  .price.feat{border-color:var(--acid);background:linear-gradient(180deg,rgba(75,227,164,.07),var(--panel));box-shadow:0 40px 90px -50px rgba(75,227,164,.5)}
+  .price .star{position:absolute;top:-11px;left:24px;font-family:var(--mono);font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;background:var(--acid);color:#04140d;padding:4px 11px;border-radius:20px;font-weight:700}
+  .price .name{font-family:var(--mono);font-size:12.5px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-faint)}
+  .price .amt{font-family:var(--disp);font-size:2.5rem;color:#fff;margin:14px 0 2px;line-height:1}
+  .price .amt small{font-family:var(--mono);font-size:.9rem;color:var(--ink-faint);font-weight:400}
+  .price .who{font-size:13px;color:var(--ink-dim);min-height:38px;margin-bottom:16px}
+  .price ul{list-style:none;padding:0;margin:0 0 22px;flex:1}
+  .price li{position:relative;padding-left:22px;margin-bottom:11px;font-size:14px;color:var(--ink)}
+  .price li::before{content:"";position:absolute;left:0;top:7px;width:9px;height:9px;border-radius:2px;background:var(--acid-dim);box-shadow:0 0 8px rgba(75,227,164,.4)}
+  .price.feat li::before{background:var(--acid)}
+  .price .pbtn{margin-top:auto}
+  .price.soft .amt,.price.soft li::before{opacity:.85}
+  .selfhost{font-family:var(--mono);font-size:12px;color:var(--acid);border:1px dashed rgba(75,227,164,.35);border-radius:8px;padding:8px 12px;margin-bottom:18px;text-align:center}
+
+  /* ---- confirm / stripe gate ---- */
+  #commit{border-top:1px solid var(--line)}
+  .gate{max-width:560px;margin:0 auto;background:var(--panel);border:1px solid var(--line-bright);border-radius:18px;padding:34px;box-shadow:0 50px 110px -60px #000}
+  .gate h2{text-align:center;margin-bottom:6px}
+  .gate .lead{text-align:center;margin:0 auto 26px}
+  .field{margin-bottom:18px}
+  .field label{display:block;font-family:var(--mono);font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--ink-dim);margin-bottom:7px}
+  .field input{
+    width:100%;background:var(--bg);border:1px solid var(--line-bright);border-radius:9px;
+    padding:13px 15px;color:var(--ink);font-family:var(--mono);font-size:15px;outline:none;transition:border-color .15s, box-shadow .15s}
+  .field input:focus{border-color:var(--acid);box-shadow:0 0 0 3px rgba(75,227,164,.14)}
+  .field input.bad{border-color:var(--danger)}
+  .err{color:var(--danger);font-family:var(--mono);font-size:11.5px;margin-top:6px;min-height:14px}
+  .fit{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:12px 15px;margin:6px 0 22px;font-family:var(--mono);font-size:12px;color:var(--ink-faint);min-height:20px}
+  .fit .on{color:var(--acid)}
+  .fit .double{color:var(--violet)}
+  #stripeBtn{width:100%;opacity:.5;pointer-events:none}
+  #stripeBtn.ready{opacity:1;pointer-events:auto}
+  .placeholder-note{font-family:var(--mono);font-size:11.5px;color:var(--amber);text-align:center;margin-top:14px;line-height:1.5}
+  .placeholder-note code{background:rgba(240,180,41,.12);padding:1px 6px;border-radius:4px;color:#ffd873}
+  .utm-echo{font-family:var(--mono);font-size:11px;color:var(--ink-faint);text-align:center;margin-top:10px}
+
+  /* ---- faq / honesty ---- */
+  .qa{border-top:1px solid var(--line);padding-top:20px}
+  .qa details{border-bottom:1px solid var(--line);padding:16px 2px}
+  .qa summary{cursor:pointer;font-weight:600;color:#fff;list-style:none;display:flex;justify-content:space-between;gap:16px;font-size:15.5px}
+  .qa summary::-webkit-details-marker{display:none}
+  .qa summary::after{content:"+";font-family:var(--mono);color:var(--acid);font-size:20px;line-height:1}
+  .qa details[open] summary::after{content:"–"}
+  .qa p{color:var(--ink-dim);margin:12px 0 2px;font-size:14.5px;max-width:70ch}
+
+  footer{border-top:1px solid var(--line);padding:34px 0 60px;color:var(--ink-faint);font-family:var(--mono);font-size:12px}
+  footer .rowf{display:flex;flex-wrap:wrap;justify-content:space-between;gap:14px}
+
+  @media(max-width:820px){
+    .real,.steps,.prices{grid-template-columns:1fr}
+    .price.feat{order:-1}
+    .row{grid-template-columns:96px 1fr;grid-template-areas:"t a" "v v"}
+    .row .verdict{grid-area:v;justify-self:start}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="bar">
+    <div class="brand"><span class="glyph" aria-hidden="true"></span> Thrift&nbsp;Guard</div>
+    <div class="tag">secret governance · agent fleets</div>
+  </div>
+
+  <!-- HERO -->
+  <section class="hero">
+    <div class="kicker">for agencies running AI agents on client accounts</div>
+    <h1>When one agent grabs the <span class="em">wrong client's key</span> — can you prove it didn't?</h1>
+    <p class="sub">You run n8n flows, Claude Code fleets, custom agents — all holding real client API keys. One bad prompt, one mixed-up <code>.env</code>, and you're on a call with a client who wants to know if <b>your</b> bot touched <b>their</b> account. Thrift Guard sits between your agents and your clients' credentials: the real key is injected only at execution, <b>the agent never sees it</b>, and every access is logged as a receipt you can hand the client. <b>Self-hosted — we never see your keys.</b></p>
+    <div class="hero-cta">
+      <a href="#pricing" class="btn btn-primary">See pricing &amp; preorder</a>
+      <a href="#how" class="btn btn-ghost">How it works</a>
+      <span class="micro">preorder · no payment today · self-hosted</span>
+    </div>
+
+    <!-- receipt panel -->
+    <div class="proof" aria-label="Example audit log">
+      <div class="proof-head">
+        <span class="lamp l-r"></span><span class="lamp l-y"></span><span class="lamp l-g"></span>
+        <span class="title">audit-log — client-facing export.jsonl</span>
+      </div>
+      <div class="ledger">
+        <div class="row"><span class="t">09:41:07</span><span class="a"><span class="who">agent://acme-invoicer</span> → inject <span class="key">stripe_sk · client:ACME</span></span><span class="verdict v-ok">injected · scoped ✓</span></div>
+        <div class="row"><span class="t">09:41:22</span><span class="a"><span class="who">agent://acme-invoicer</span> → request <span class="key">stripe_sk · client:GLOBEX</span></span><span class="verdict v-block">BLOCKED · cross-tenant</span></div>
+        <div class="row"><span class="t">10:03:55</span><span class="a"><span class="who">agent://globex-mailer</span> → inject <span class="key">sendgrid · client:GLOBEX</span></span><span class="verdict v-ok">injected · scoped ✓</span></div>
+        <div class="row"><span class="t">10:04:01</span><span class="a"><span class="who">llm-context</span> → sees <span class="key">{{stripe_sk}}</span> placeholder</span><span class="verdict v-ok">key never in model ✓</span></div>
+      </div>
+      <div class="proof-foot">cross-tenant attempts <span class="k">1 blocked</span> · keys reaching the model <span class="k">0</span> · exportable for the client. <em>What the Team tier's audit log hands your client.</em></div>
+    </div>
+  </section>
+
+  <!-- REAL AUDIT STAT -->
+  <div class="real">
+    <p class="real-lead">// we ran this audit on our own fleet first — real numbers, unflattering ones</p>
+    <div class="real-card flag">
+      <div class="n">19</div>
+      <div class="lab">of our own agent run-logs had a <b>live API key sitting in cleartext</b>. Two more held our <b>full-database-bypass key</b>; another held <b>all six bot tokens at once</b>. No control stopped any of it — only <code>.gitignore</code> kept it off GitHub.</div>
+    </div>
+    <div class="real-card good">
+      <div class="n">0</div>
+      <div class="lab">audit logs recorded <b>which agent touched which secret</b>. None existed. We run 25 agents; all 25 could read all 8 of our keys — <b>21 of them never needed a single one</b>. 84% of our fleet held access it never used, and nothing logged any of it. <b>This is the exact gap Thrift Guard closes</b> — we built it for our own fleet first.</div>
+    </div>
+  </div>
+
+  <!-- HOW -->
+  <section id="how">
+    <h2>Three things, running quietly on your own infra</h2>
+    <p class="lead">No custody. No new vendor holding the keys to the kingdom. It installs next to your agents and gets out of the way.</p>
+    <div class="steps">
+      <div class="step"><div class="num">01 / WALL OFF</div><h3>Cross-tenant isolation</h3><p>Client A's agent physically can't use Client B's key. Not "as long as the prompt behaves" — a built-in limit. Attempts are blocked and logged.</p></div>
+      <div class="step"><div class="num">02 / RECEIPTS</div><h3>Per-agent-per-secret audit log</h3><p>Which agent used which client's key, when, for what. Export it and hand it over. The awkward "trust us" call becomes a report that closes security-sensitive deals.</p></div>
+      <div class="step"><div class="num">03 / NEVER SEEN</div><h3>Inject at execution</h3><p>The agent works with a placeholder; the real credential is swapped in only at the moment of the call. Nothing sensitive ever passes through the model — or through us.</p></div>
+    </div>
+  </section>
+
+  <!-- PRICING -->
+  <section id="pricing">
+    <h2>Simple pricing. Your keys never leave your infra.</h2>
+    <p class="lead">Every tier is <b>self-hosted — we never see or store your clients' keys, ever.</b> Preorder today at the founding price; <b>no payment now</b>, billing starts only when your install goes live. Cancel anytime.</p>
+    <div class="selfhost">🔒 self-hosted on your infrastructure — we never see your keys</div>
+    <div class="prices">
+      <div class="price feat">
+        <span class="star">★ founding price</span>
+        <div class="name">Team</div>
+        <div class="amt">$59 <small>/ mo (~₪215)</small></div>
+        <div class="who">For agencies serving multiple clients from one fleet.</div>
+        <ul>
+          <li><b>Per-agent-per-secret audit log</b> — exportable, client-facing</li>
+          <li><b>Cross-tenant isolation</b> across all your clients</li>
+          <li>Real key injected only at execution — <b>agents never see it</b></li>
+          <li>Secret + PII redaction · alerts on cross-tenant attempts</li>
+        </ul>
+        <div class="pbtn"><a href="#commit" class="btn btn-primary" style="width:100%;text-align:center;display:block">Preorder at $59/mo →</a></div>
+      </div>
+
+      <div class="price soft">
+        <div class="name">Agency Pro</div>
+        <div class="amt">$199 <small>/ mo (~₪725)</small></div>
+        <div class="who">Multi-client agencies who need the dashboard + white-label.</div>
+        <ul>
+          <li>Multi-client dashboard</li>
+          <li>White-label audit reports</li>
+          <li>SSO / roles</li>
+          <li>Priority support · everything in Team</li>
+        </ul>
+        <div class="pbtn"><a href="#commit" class="btn btn-ghost" style="width:100%;text-align:center;display:block">Preorder at $199/mo →</a></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- COMMIT / CONFIRM GATE -->
+  <section id="commit">
+    <div class="gate">
+      <h2>Claim a founding seat</h2>
+      <p class="lead">The founding cohort gets <b>$59/mo locked for life</b> and a white-glove install with our team. <b>No payment today</b> — tell us about your fleet and watch what your client-facing receipt will look like, below.</p>
+
+      <div class="fit" id="thanksMsg" style="display:none"><span class="on">✓ Spot reserved.</span> Thanks — you're on the list at the founding Team price ($59/mo). <b>No payment today</b>; we'll email you with your install details. Cancel anytime by replying to that email.</div>
+
+      <form id="preorderForm" method="POST" action="https://formsubmit.co/takshiagent@gmail.com">
+        <input type="hidden" name="_subject" value="Thrift Guard preorder">
+        <input type="hidden" name="_template" value="table">
+        <input type="hidden" name="_captcha" value="false">
+        <input type="text" name="_honey" value="" style="display:none" tabindex="-1" autocomplete="off" aria-hidden="true">
+        <input type="hidden" name="_next" value="https://yohadh.github.io/thrift-guard/?thanks=1">
+        <input type="hidden" name="tier" value="team">
+        <input type="hidden" name="price" value="59">
+        <input type="hidden" name="utm_source" id="f-utm_source" value="">
+        <input type="hidden" name="utm_medium" id="f-utm_medium" value="">
+        <input type="hidden" name="utm_campaign" id="f-utm_campaign" value="">
+        <input type="hidden" name="utm_content" id="f-utm_content" value="">
+        <input type="hidden" name="utm_term" id="f-utm_term" value="">
+
+        <div class="field">
+          <label for="email">Work email</label>
+          <input id="email" name="email" type="email" required autocomplete="email" placeholder="you@youragency.com" spellcheck="false">
+          <div class="err" id="err-email"></div>
+        </div>
+
+        <div class="field">
+          <label for="agency">Agency / company name</label>
+          <input id="agency" name="agency" type="text" required autocomplete="organization" placeholder="e.g. Northlight Automation" spellcheck="false">
+          <div class="err" id="err-agency"></div>
+        </div>
+
+        <div class="field">
+          <label for="agents"># of active client agents you run today</label>
+          <input id="agents" name="agents" type="number" required min="1" inputmode="numeric" placeholder="e.g. 14">
+          <div class="err" id="err-agents"></div>
+        </div>
+
+        <div class="fit" id="fit">⚡ Fill the three fields — we'll render a live preview of <b>your</b> fleet's audit receipt, the one you'd hand a client.</div>
+
+        <button id="stripeBtn" class="btn btn-primary" type="submit" disabled>Claim my founding seat →</button>
+        <p class="micro" style="text-align:center;margin-top:12px">No payment today · founding price locked for life · personal reply within one business day with your install plan</p>
+      </form>
+
+      <p class="utm-echo" id="utmEcho"></p>
+    </div>
+  </section>
+
+  <!-- HONESTY FAQ -->
+  <section class="qa">
+    <h2 style="margin-bottom:22px">Straight answers</h2>
+    <details open>
+      <summary>What am I committing to, exactly?</summary>
+      <p>A preorder at the founding Team price ($59/mo, locked for life). <b>No payment today</b> — you register, we email you when your install slot opens, billing starts only once you're live. Cancel anytime before then, no questions.</p>
+    </details>
+    <details>
+      <summary>How does setup work?</summary>
+      <p>Self-hosted install on your own infrastructure — a single container next to your agents. Point your agents at the proxy via their env config; no code changes to the agents themselves. A typical fleet is walled off in under an hour.</p>
+    </details>
+    <details>
+      <summary>Do you ever see my clients' API keys?</summary>
+      <p>No. Every tier is <b>self-hosted</b> — it runs on your infrastructure. We never see, store, or proxy your clients' credentials through our servers. Hosted key-custody was the one thing this crowd told us it would never accept, and we agree. That's a design constraint, not a promise.</p>
+    </details>
+    <details>
+      <summary>Isn't this already solved (Infisical Agent Vault, Portkey, Aembit)?</summary>
+      <p>Those cover pieces of it — credential injection, org audit, per-agent access — and they're good. Thrift Guard is built for the seam none of them integrates: <b>cross-tenant isolation + per-secret, client-facing audit receipts for agencies running agents on behalf of multiple clients</b> — self-hosted. If an incumbent genuinely covers your case, we'll tell you.</p>
+    </details>
+    <details>
+      <summary>Why should I trust the numbers on this page?</summary>
+      <p>Because we ran the audit on ourselves first and published the ugly result: 19 of our own run-logs leaked a live key in cleartext, and we had zero secret-access logging across 25 agents. We're not selling from a hypothetical — we're building the thing we personally needed.</p>
+    </details>
+  </section>
+
+  <footer>
+    <div class="rowf">
+      <span>Thrift Guard — a Thrift sibling module · self-hosted secret governance for agent fleets · 2026</span>
+      <span>self-hosted · <span style="color:var(--acid)">we never see your keys</span></span>
+    </div>
+  </footer>
+
+</div>
+
+<script>
+(function(){
+  "use strict";
+
+  // ---- UTM capture: read from query string, echo, and copy into the preorder form's hidden inputs ----
+  var params = new URLSearchParams(window.location.search);
+  var UTM_KEYS = ["utm_source","utm_medium","utm_campaign","utm_content","utm_term"];
+  var utm = {};
+  UTM_KEYS.forEach(function(k){
+    var v = params.get(k);
+    if(v){ utm[k] = v.slice(0,120); } // clamp length; no eval, treated as data only
+  });
+  // Fallback: infer a source if only ?ref= or none present, so every channel is attributable.
+  if(!utm.utm_source && params.get("ref")) utm.utm_source = params.get("ref").slice(0,120);
+
+  UTM_KEYS.forEach(function(k){
+    var el = document.getElementById("f-"+k);
+    if(el && utm[k]) el.value = utm[k];
+  });
+
+  var utmEcho = document.getElementById("utmEcho");
+  if(Object.keys(utm).length){
+    var parts = UTM_KEYS.filter(function(k){return utm[k];}).map(function(k){
+      return k.replace("utm_","")+"="+encodeURIComponent(utm[k]);
+    });
+    utmEcho.textContent = "tracking: " + parts.join(" · ");
+  } else {
+    utmEcho.textContent = "tracking: direct (no utm)";
+  }
+
+  // ---- post-submit thank-you state (FormSubmit redirects back with ?thanks=1) ----
+  var form = document.getElementById("preorderForm");
+  if(params.get("thanks") === "1"){
+    form.style.display = "none";
+    document.getElementById("thanksMsg").style.display = "block";
+    document.getElementById("commit").scrollIntoView({block:"center"});
+  }
+
+  // ---- typed confirmation gate ----
+  var email   = document.getElementById("email");
+  var agency  = document.getElementById("agency");
+  var agents  = document.getElementById("agents");
+  var eEmail  = document.getElementById("err-email");
+  var eAgency = document.getElementById("err-agency");
+  var eAgents = document.getElementById("err-agents");
+  var fit     = document.getElementById("fit");
+  var btn     = document.getElementById("stripeBtn");
+
+  function validEmail(){ return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.value.trim()); }
+  function validAgency(){ return agency.value.trim().length >= 2; }
+  function validAgents(){ var n = parseInt(agents.value,10); return Number.isFinite(n) && n >= 1 && n <= 100000; }
+
+  function slugify(s){ return s.toLowerCase().replace(/[^a-z0-9]+/g,"-").replace(/^-+|-+$/g,"").slice(0,18) || "your-agency"; }
+
+  function assessFit(){
+    var n = parseInt(agents.value,10);
+    if(!validEmail() || !validAgency() || !validAgents()){
+      fit.innerHTML = "⚡ Fill the three fields — we'll render a live preview of <b>your</b> fleet's audit receipt, the one you'd hand a client.";
+      return;
+    }
+    var name = escapeHtml(agency.value.trim());
+    var slug = slugify(agency.value.trim());
+    var second = String(Math.min(Math.max(n,2),7)).padStart(2,"0");
+    fit.innerHTML =
+      '<span style="opacity:.65">// preview — '+name+' on Thrift Guard</span><br>' +
+      '09:41 <span class="double">agent://'+slug+'-01</span> → inject client_key · <span class="on">scoped ✓ receipted</span><br>' +
+      '09:42 <span class="double">agent://'+slug+'-'+second+'</span> → request another client’s key · <span style="color:var(--danger)">BLOCKED</span> · logged<br>' +
+      '<span class="on">✓ '+n+' agent'+(n===1?'':'s')+' walled off · every key access receipted · 0 keys in model context</span>';
+  }
+
+  function escapeHtml(s){ return s.replace(/[&<>"']/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c];}); }
+
+  function refresh(){
+    if(email.value && !validEmail()){ eEmail.textContent = "Enter a valid work email."; email.classList.add("bad"); }
+    else { eEmail.textContent=""; email.classList.remove("bad"); }
+    if(agency.value && !validAgency()){ eAgency.textContent = "Enter your agency name (2+ characters)."; agency.classList.add("bad"); }
+    else { eAgency.textContent=""; agency.classList.remove("bad"); }
+    if(agents.value && !validAgents()){ eAgents.textContent = "Enter a whole number of agents (1 or more)."; agents.classList.add("bad"); }
+    else { eAgents.textContent=""; agents.classList.remove("bad"); }
+
+    assessFit();
+
+    var ok = validEmail() && validAgency() && validAgents();
+    btn.disabled = !ok;
+    btn.classList.toggle("ready", ok);
+  }
+
+  email.addEventListener("input", refresh);
+  agency.addEventListener("input", refresh);
+  agents.addEventListener("input", refresh);
+
+  form.addEventListener("submit", function(e){
+    if(!(validEmail() && validAgency() && validAgents())){ e.preventDefault(); refresh(); }
+  });
+
+  refresh();
+})();
+</script>
+</body>
+</html>
